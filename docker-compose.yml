@@ -1,0 +1,107 @@
+# PRSense — full local stack: PostgreSQL + Redis + FastAPI API + RQ worker + frontend.
+# Usage:  docker compose up --build
+#   API:       http://localhost:8000  (docs at /docs)
+#   Frontend:  http://localhost:3000
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-prsense}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-prsense}
+      POSTGRES_DB: ${POSTGRES_DB:-prsense}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-prsense}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+      target: runtime
+    command: >
+      sh -c "alembic upgrade head &&
+             uvicorn app.main:app --host 0.0.0.0 --port 8000"
+    environment: &backend-env
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-prsense}:${POSTGRES_PASSWORD:-prsense}@db:5432/${POSTGRES_DB:-prsense}
+      REDIS_URL: redis://redis:6379/0
+      REVIEW_EXECUTION_MODE: ${REVIEW_EXECUTION_MODE:-queue}
+      REVIEW_PROVIDER: ${REVIEW_PROVIDER:-local}
+      EXTERNAL_LLM_API_KEY: ${EXTERNAL_LLM_API_KEY:-}
+      SAMPLE_REPO_PATH: /app/examples/sample-repo
+      SAMPLE_DIFF_PATH: /app/examples/sample-diff.diff
+    ports:
+      - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  worker:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+      target: runtime
+    command: python -m app.workers.worker
+    environment: *backend-env
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      backend:
+        condition: service_started
+
+  frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    ports:
+      - "3000:80"
+    depends_on:
+      - backend
+
+  # ---- Verification-only services (do NOT start on `docker compose up`) ----
+  # They live behind the "dev" profile, so use:
+  #   docker compose --profile dev run --rm backend-dev   # runs pytest (default)
+  #   docker compose --profile dev run --rm frontend-dev  # typecheck + build
+  backend-dev:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+      target: dev
+    profiles: ["dev"]
+    environment:
+      # Tests force SQLite + inline in conftest; these are belt-and-suspenders.
+      REVIEW_EXECUTION_MODE: inline
+      REVIEW_PROVIDER: local
+    command: pytest
+
+  frontend-dev:
+    image: node:20-alpine
+    working_dir: /app
+    profiles: ["dev"]
+    volumes:
+      - ./frontend:/app
+      # Anonymous volume keeps the Linux container's node_modules separate from
+      # the host's (avoids native-binary clashes between Windows and Linux).
+      - /app/node_modules
+    command: sh -c "npm ci && npm run typecheck && npm run build"
+
+volumes:
+  postgres-data:
+
+

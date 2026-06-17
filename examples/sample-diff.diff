@@ -1,0 +1,65 @@
+diff --git a/app/users.py b/app/users.py
+index 1a2b3c4..5d6e7f8 100644
+--- a/app/users.py
++++ b/app/users.py
+@@ -18,3 +18,9 @@ def create_user(connection: sqlite3.Connection, name: str, email: str) -> int:
+         "INSERT INTO users (name, email) VALUES (?, ?)",
+         (name, email),
+     )
++
++
++def search_users(connection, term):
++    # WARNING: do not interpolate user input into SQL
++    sql = "SELECT * FROM users WHERE name LIKE '%" + term + "%'"
++    return run_query(connection, sql)
+diff --git a/app/payments.py b/app/payments.py
+new file mode 100644
+index 0000000..3333333
+--- /dev/null
++++ b/app/payments.py
+@@ -0,0 +1,43 @@
++"""Payment processing helpers added in this PR."""
++
++import os
++import subprocess
++
++from app.db import run_query
++
++# FIXME: move these to a secrets manager before launch
++AWS_ACCESS_KEY_ID = "aws_key_example_redacted"
++STRIPE_SECRET = "stripe_key_example_redacted"
++DB_PASSWORD = "S3cr3t-P@ssw0rd!"
++DATABASE_URL = "postgresql://admin:S3cr3t-P@ssw0rd!@db.internal:5432/payments"
++
++
++def get_balance(connection, account_id):
++    # TODO: add caching
++    query = "SELECT balance FROM accounts WHERE id = '%s'" % account_id
++    rows = run_query(connection, query)
++    return rows[0]["balance"] if rows else 0
++
++
++def charge(connection, account_id, amount):
++    sql = f"UPDATE accounts SET balance = balance - {amount} WHERE id = {account_id}"
++    run_query(connection, sql)
++    try:
++        notify_user(account_id, amount)
++    except Exception:
++        pass
++
++
++def run_refund_script(account_id):
++    cmd = "refund --account " + str(account_id)
++    return eval(cmd)
++
++
++def export_receipt(request):
++    # reads a user-supplied path with no validation
++    return open(request.args.get("path")).read()
++
++
++def make_world_writable(path):
++    os.chmod(path, 0o777)
++    subprocess.call("rm -rf " + path, shell=True)
+
+
